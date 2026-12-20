@@ -12,8 +12,9 @@ RUN bun --bun run build
 FROM oven/bun:1
 
 WORKDIR /workspace
+COPY --from=build /workspace/package.json ./package.json
+COPY --from=build /workspace/node_modules ./node_modules
 COPY --from=build /workspace/dist ./dist
-COPY server.ts ./server.ts
 
 EXPOSE 5173
-CMD ["bun", "run", "server.ts"]
+CMD ["bun", "run", "preview", "--host", "0.0.0.0", "--port", "5173"]
