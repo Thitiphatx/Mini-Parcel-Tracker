@@ -5,10 +5,11 @@ from app.database import Base
 from datetime import datetime
 
 class ParcelStatus(enum.StrEnum):
-    PENDING = "Pending"
-    PACKED = "Packed"
-    SHIPPED = "Shipped"
-    DELIVERED = "Delivered"
+    PENDING = "PENDING"
+    PACKED = "PACKED"
+    SHIPPED = "SHIPPED"
+    DELIVERED = "DELIVERED"
+    CANCELLED = "CANCELLED"
 
 class Parcel(Base):
     __tablename__ = "parcels"
