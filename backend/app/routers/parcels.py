@@ -1,61 +1,116 @@
 import logging
 from typing import Annotated
-from fastapi import APIRouter, Depends, Query, status
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Depends, Query, Response, status
+import redis.asyncio as redis
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session
 from app.database import get_db
 from app.schemas.api_response import ApiResponse, ErrorResponse, Page
 from app.schemas.parcel import (
-    ParcelCreateRequest, ParcelDetailResponse, ParcelFilter, ParcelPatchRequest, ParcelResponse,
+    ParcelCreateRequest, ParcelDetailResponse, ParcelFilter, ParcelResponse, ParcelStatusUpdateRequest,
 )
 from app.services import parcel_service
+from app.services.errors import InvalidParcelStatusTransitionError, ParcelNotFoundError
+from sqlalchemy.ext.asyncio import AsyncSession
+from app.redis import get_redis
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/parcels", tags=["Parcels"])
 
 
-@router.get("", response_model=ApiResponse[Page[ParcelResponse]],
-            responses={500: {"model": ApiResponse[Page[ParcelResponse]]}})
-def get_parcels(filters: Annotated[ParcelFilter, Query()],
-                db: Annotated[Session, Depends(get_db)]):
+
+def parcel_error(response: Response, status_code: int, code: str, message: str) -> ApiResponse:
+    response.status_code = status_code
+    return ApiResponse(success=False, error=ErrorResponse(code=code, message=message))
+
+
+def database_error(response: Response, message: str) -> ApiResponse:
+    logger.exception(message)
+    return parcel_error(response, status.HTTP_500_INTERNAL_SERVER_ERROR, "DATABASE_ERROR", message)
+
+
+@router.get(
+    "",
+    response_model=ApiResponse[Page[ParcelResponse]],
+    responses={
+        500: {"model": ApiResponse[Page[ParcelResponse]]}
+    }
+)
+async def get_parcels(
+    filters: Annotated[ParcelFilter, Query()],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    response: Response
+):
     try:
-        return ApiResponse(success=True, data=parcel_service.get_parcels(db, filters))
+        data = await parcel_service.get_parcels(db, filters)
+        return ApiResponse(success=True, data=data)
     except SQLAlchemyError:
-        logger.exception("Failed to retrieve parcels")
-        response = ApiResponse[Page[ParcelResponse]](
-            success=False,
-            error=ErrorResponse(code="DATABASE_ERROR", message="Unable to retrieve parcels"),
-        )
-        return JSONResponse(status_code=500, content=response.model_dump(mode="json"))
+        return database_error(response, "Unable to retrieve parcels")
 
 
-def parcel_error(status_code: int, code: str, message: str) -> JSONResponse:
-    response = ApiResponse[ParcelDetailResponse](
-        success=False, error=ErrorResponse(code=code, message=message),
-    )
-    return JSONResponse(status_code=status_code, content=response.model_dump(mode="json"))
-
-
-@router.post("", status_code=status.HTTP_201_CREATED,
-             response_model=ApiResponse[ParcelDetailResponse])
-def create_parcel(data: ParcelCreateRequest, db: Annotated[Session, Depends(get_db)]):
+@router.get(
+    "/{parcel_id}",
+    response_model=ApiResponse[ParcelDetailResponse],
+    responses={
+        404: {"model": ApiResponse[ParcelDetailResponse]},
+        500: {"model": ApiResponse[ParcelDetailResponse]}
+    }
+)
+async def get_parcel_detail(
+    parcel_id: int,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    rc: Annotated[redis.Redis, Depends(get_redis)],
+    response: Response
+):
     try:
-        return ApiResponse(success=True, data=parcel_service.create_parcel(db, data))
+        data = await parcel_service.get_parcel_detail(db, rc, parcel_id)
+        return ApiResponse(success=True, data=data)
+    except ParcelNotFoundError as exc:
+        return parcel_error(response, status.HTTP_404_NOT_FOUND, "PARCEL_NOT_FOUND", str(exc))
     except SQLAlchemyError:
-        logger.exception("Failed to create parcel")
-        return parcel_error(500, "DATABASE_ERROR", "Unable to create parcel")
+        return database_error(response, "Unable to retrieve parcel")
 
 
-@router.patch("/{parcel_id}", response_model=ApiResponse[ParcelDetailResponse],
-              responses={404: {"model": ApiResponse[ParcelDetailResponse]}})
-def patch_parcel(parcel_id: int, data: ParcelPatchRequest,
-                 db: Annotated[Session, Depends(get_db)]):
+@router.post(
+    "",
+    status_code=status.HTTP_201_CREATED,
+    response_model=ApiResponse[ParcelDetailResponse],
+    responses={
+        500: {"model": ApiResponse[ParcelDetailResponse]}
+    }
+)
+async def create_parcel(
+    data: ParcelCreateRequest,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    response: Response
+):
     try:
-        parcel = parcel_service.patch_parcel(db, parcel_id, data.status)
-        if parcel is None:
-            return parcel_error(404, "PARCEL_NOT_FOUND", "Parcel not found")
-        return ApiResponse(success=True, data=parcel)
+        res_data = await parcel_service.create_parcel(db, data)
+        return ApiResponse(success=True, data=res_data)
     except SQLAlchemyError:
-        logger.exception("Failed to update parcel")
-        return parcel_error(500, "DATABASE_ERROR", "Unable to update parcel")
+        return database_error(response, "Unable to create parcel")
+
+
+@router.patch(
+    "/{parcel_id}/status", response_model=ApiResponse[ParcelDetailResponse],
+    responses={
+        404: {"model": ApiResponse[ParcelDetailResponse]},
+        409: {"model": ApiResponse[ParcelDetailResponse]},
+        500: {"model": ApiResponse[ParcelDetailResponse]}
+    }
+)
+async def patch_parcel(
+    parcel_id: int,
+    data: ParcelStatusUpdateRequest,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    rc: Annotated[redis.Redis, Depends(get_redis)],
+    response: Response
+):
+    try:
+        res_data = await parcel_service.patch_parcel(db, rc, parcel_id, data.status)
+        return ApiResponse(success=True, data=res_data)
+    except ParcelNotFoundError as exc:
+        return parcel_error(response, status.HTTP_404_NOT_FOUND, "PARCEL_NOT_FOUND", str(exc))
+    except InvalidParcelStatusTransitionError as exc:
+        return parcel_error(response, status.HTTP_409_CONFLICT, "INVALID_STATUS_TRANSITION", str(exc))
+    except SQLAlchemyError:
+        return database_error(response, "Unable to update parcel")
