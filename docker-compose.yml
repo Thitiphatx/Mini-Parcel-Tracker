@@ -18,13 +18,13 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       TZ: Asia/Bangkok
       PGTZ: Asia/Bangkok
-    command: [ "postgres", "-c", "timezone=Asia/Bangkok" ]
+    command: ["postgres", "-c", "timezone=Asia/Bangkok"]
     ports:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: [ "CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}" ]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -53,7 +53,7 @@ services:
     ports:
       - "5173:5173"
     environment:
-      VITE_API_BASE_URL: http://backend:8000/api
+      API_ORIGIN: http://backend:8000
     depends_on:
       - backend
     restart: unless-stopped
